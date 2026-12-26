@@ -50,6 +50,8 @@ interface AttemptParams {
   salt: string;
   fingerprint: string;
   decidedAt: string;
+  /** Session id for this governed call. Sent on the request; not part of the fingerprint. */
+  sessionId?: string;
 }
 
 interface AttemptResult {
@@ -86,10 +88,12 @@ async function extractErrorReason(response: Response, fallback: string): Promise
 /**
  * POST a metadata-only attestation to tork.network, once.
  *
- * The request body carries only: client_event_id, action, canonical_json
+ * The request body carries: client_event_id, action, canonical_json
  * (type labels/counts + structural fields, never PII values), the
- * fingerprint salt, the fingerprint, and decided_at. No input text, output
- * text, or PII value is ever included.
+ * fingerprint salt, the fingerprint, decided_at, and session_id when a
+ * session id is supplied. session_id is not part of canonical_json, so the
+ * fingerprint stays independent of it. No input text, output text, or PII
+ * value is ever included.
  */
 async function attemptAttestationOnce(params: AttemptParams): Promise<AttemptResult> {
   const body = JSON.stringify({
@@ -99,6 +103,7 @@ async function attemptAttestationOnce(params: AttemptParams): Promise<AttemptRes
     fingerprint_salt: params.salt,
     fingerprint: params.fingerprint,
     decided_at: params.decidedAt,
+    ...(params.sessionId != null && { session_id: params.sessionId }),
   });
 
   // A single socket timeout covering the whole exchange, same as Python's

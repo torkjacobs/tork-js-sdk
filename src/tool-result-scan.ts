@@ -79,6 +79,12 @@ export interface ToolResultScanOptions {
    * unscanned and unmodified. Default 32.
    */
   maxDepth?: number;
+  /**
+   * Groups this scan with other calls from the same agent session. When
+   * omitted, `Tork#scanToolResult` uses the client instance's generated
+   * session id. The standalone `scanToolResult()` function ignores this.
+   */
+  session_id?: string;
 }
 
 export interface ToolResultScanResult {
