@@ -147,8 +147,17 @@ describe('request body contract', () => {
     const body = JSON.parse(rawBody);
 
     expect(Object.keys(body).sort()).toEqual(
-      ['action', 'canonical_json', 'client_event_id', 'decided_at', 'fingerprint', 'fingerprint_salt'].sort()
+      [
+        'action',
+        'canonical_json',
+        'client_event_id',
+        'decided_at',
+        'fingerprint',
+        'fingerprint_salt',
+        'session_id',
+      ].sort()
     );
+    expect(body.session_id).toBe(result.sessionContext?.session_id);
     expect(body).not.toHaveProperty('content');
     expect(body).not.toHaveProperty('input');
     expect(body).not.toHaveProperty('output');
@@ -206,6 +215,39 @@ describe('request body contract', () => {
 
     const body = JSON.parse(calls[0].init.body as string);
     expect(body.client_event_id).toBe(result.receipt.receiptId);
+  });
+
+  it('sends the instance session_id, and an explicit session_id wins', async () => {
+    const calls = captureFetch();
+    const tork = new Tork({ apiKey: 'tork_sk_live_test' });
+
+    const first = tork.govern('hello world');
+    await first.report.wait(5000);
+    const firstBody = JSON.parse(calls[0].init.body as string);
+    expect(firstBody.session_id).toBe(first.sessionContext?.session_id);
+
+    const second = tork.govern('hello again');
+    await second.report.wait(5000);
+    const secondBody = JSON.parse(calls[1].init.body as string);
+    expect(secondBody.session_id).toBe(first.sessionContext?.session_id);
+
+    const explicit = tork.govern('hello world', { session_id: 'caller-session' });
+    await explicit.report.wait(5000);
+    const explicitBody = JSON.parse(calls[2].init.body as string);
+    expect(explicitBody.session_id).toBe('caller-session');
+    expect(explicitBody.canonical_json).not.toContain('caller-session');
+  });
+
+  it('scanToolResult reports the instance session_id', async () => {
+    const calls = captureFetch();
+    const tork = new Tork({ apiKey: 'tork_sk_live_test' });
+    const governed = tork.govern('hello world');
+    await governed.report.wait(5000);
+
+    const scan = tork.scanToolResult({ toolName: 'lookup', payload: 'clean' });
+    await scan.report.wait(5000);
+    const scanBody = JSON.parse(calls[1].init.body as string);
+    expect(scanBody.session_id).toBe(governed.sessionContext?.session_id);
   });
 
   it('decided_at matches canonical.ts', async () => {

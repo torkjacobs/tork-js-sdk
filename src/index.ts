@@ -87,7 +87,7 @@ export interface GovernanceReceipt {
   action: GovernanceAction;
   policyVersion: string;
   processingTimeNs: bigint;
-  /** Session context echoed back when agent/session fields are provided. */
+  /** Session context for this call. Always includes `session_id`. */
   sessionContext?: SessionContext;
   /**
    * Present only on receipts produced by `Tork#scanToolResult`. Records the
@@ -107,7 +107,10 @@ export interface SessionContext {
   agent_id?: string;
   /** Role of the agent: "planner", "worker", or "judge". */
   agent_role?: string;
-  /** Groups all calls from the same agent session. */
+  /**
+   * Groups all calls from the same agent session. Always present on a
+   * governed result: the caller's value, or the client instance default.
+   */
   session_id?: string;
   /** Position in the conversation (1, 2, 3...). */
   session_turn?: number;
@@ -120,7 +123,10 @@ export interface GovernOptions {
   agent_id?: string;
   /** Role of the agent: "planner", "worker", or "judge". */
   agent_role?: string;
-  /** Groups all calls from the same agent session. */
+  /**
+   * Groups all calls from the same agent session. When omitted, the client
+   * instance's generated session id is used. A supplied value always wins.
+   */
   session_id?: string;
   /** Position in the conversation (1, 2, 3...). */
   session_turn?: number;
@@ -133,7 +139,7 @@ export interface GovernanceResult {
   receipt: GovernanceReceipt;
   region?: string[];
   industry?: string;
-  /** Session context when agent/session fields are provided. */
+  /** Session context for this call. Always includes `session_id`. */
   sessionContext?: SessionContext;
   /** Outcome of the optional tork.network attestation report for this call. */
   report: AttestationReport;
@@ -151,6 +157,8 @@ export interface GovernedToolResultScanResult extends ToolResultScanResult {
   receipt: GovernanceReceipt;
   /** Outcome of the optional tork.network attestation report for this scan. */
   report: AttestationReport;
+  /** Session context for this scan. Always includes `session_id`. */
+  sessionContext?: SessionContext;
 }
 
 export interface TorkConfig {
@@ -252,6 +260,14 @@ export function generateReceiptId(): string {
 }
 
 /**
+ * Generate a random session id for one Tork client instance.
+ */
+export function generateSessionId(): string {
+  const bytes = randomBytes(16);
+  return `sess_${bytes.toString('hex')}`;
+}
+
+/**
  * Get high-resolution timestamp in nanoseconds
  */
 function getNanoseconds(): bigint {
@@ -300,6 +316,8 @@ function stableStringify(value: unknown, seen: WeakSet<object> = new WeakSet()):
  */
 export class Tork {
   private config: Required<Omit<TorkConfig, 'apiKey'>> & Pick<TorkConfig, 'apiKey'>;
+  /** One random session id for the lifetime of this client instance. */
+  private readonly sessionId: string;
   private stats: {
     totalCalls: number;
     totalPIIDetected: number;
@@ -314,6 +332,7 @@ export class Tork {
       customPatterns: config.customPatterns ?? {},
       apiKey: config.apiKey,
     };
+    this.sessionId = generateSessionId();
 
     if (config.apiKey) {
       warnApiKeyReporting();
@@ -358,19 +377,9 @@ export class Tork {
     const endTime = getNanoseconds();
     const processingTimeNs = endTime - startTime;
 
-    // Build session context if any agent/session fields are provided
-    const sessionContext: SessionContext | undefined =
-      options?.agent_id != null ||
-      options?.agent_role != null ||
-      options?.session_id != null ||
-      options?.session_turn != null
-        ? {
-            ...(options?.agent_id != null && { agent_id: options.agent_id }),
-            ...(options?.agent_role != null && { agent_role: options.agent_role }),
-            ...(options?.session_id != null && { session_id: options.session_id }),
-            ...(options?.session_turn != null && { session_turn: options.session_turn }),
-          }
-        : undefined;
+    // session_id is always present: the caller's value, or this instance's
+    // generated id. Other telemetry fields stay omitted unless the caller set them.
+    const sessionContext = this.buildSessionContext(options);
 
     // Generate receipt
     const receipt: GovernanceReceipt = {
@@ -381,7 +390,7 @@ export class Tork {
       action,
       policyVersion: this.config.policyVersion,
       processingTimeNs,
-      ...(sessionContext && { sessionContext }),
+      sessionContext,
     };
 
     // Update stats
@@ -404,6 +413,7 @@ export class Tork {
       action,
       piiTypes: pii.types,
       piiCount: pii.count,
+      sessionId: sessionContext.session_id!,
     });
 
     return {
@@ -412,9 +422,9 @@ export class Tork {
       pii,
       receipt,
       report,
+      sessionContext,
       ...(options?.region && { region: options.region }),
       ...(options?.industry && { industry: options.industry }),
-      ...(sessionContext && { sessionContext }),
     };
   }
 
@@ -473,6 +483,8 @@ export class Tork {
     const endTime = getNanoseconds();
     const processingTimeNs = endTime - startTime;
 
+    const sessionContext = this.buildSessionContext(options);
+
     // Hashes, not content: hashText is SHA256, so neither the payload nor the
     // sanitized copy is recoverable from the receipt. A blocked scan has no
     // output to hash and records the hash of the empty string.
@@ -484,6 +496,7 @@ export class Tork {
       action,
       policyVersion: this.config.policyVersion,
       processingTimeNs,
+      sessionContext,
       tool_result_scan: buildToolResultScanBlock({
         toolName: input.toolName,
         serverUri: input.serverUri,
@@ -500,7 +513,7 @@ export class Tork {
     this.stats.actionCounts[action]++;
 
     // Reporting, when an apiKey is configured, uses the SAME attestation
-    // contract as govern() and adds no fields to it. The tool_result_scan
+    // contract as govern(), including session_id. The tool_result_scan
     // block is NOT transmitted: POST /api/v1/attestations validates a fixed
     // field set and there is no column for it, so sending it would be
     // silently dropped -- and a silently dropped block would read, to a
@@ -512,9 +525,29 @@ export class Tork {
       action,
       piiTypes,
       piiCount,
+      sessionId: sessionContext.session_id!,
     });
 
-    return { ...scan, receipt, report };
+    return { ...scan, receipt, report, sessionContext };
+  }
+
+  /**
+   * Resolve session context for a governed call. A supplied session_id always
+   * wins; otherwise this instance's generated id is used. agent_id and
+   * session_turn are never invented.
+   */
+  private buildSessionContext(options?: {
+    agent_id?: string;
+    agent_role?: string;
+    session_id?: string;
+    session_turn?: number;
+  }): SessionContext {
+    return {
+      ...(options?.agent_id != null && { agent_id: options.agent_id }),
+      ...(options?.agent_role != null && { agent_role: options.agent_role }),
+      session_id: options?.session_id != null ? options.session_id : this.sessionId,
+      ...(options?.session_turn != null && { session_turn: options.session_turn }),
+    };
   }
 
   /**
@@ -535,6 +568,7 @@ export class Tork {
     action: GovernanceAction;
     piiTypes: string[];
     piiCount: number;
+    sessionId: string;
   }): AttestationReport {
     if (!this.config.apiKey) {
       return disabledAttestationReport('apiKey not configured; reporting is disabled');
@@ -563,6 +597,7 @@ export class Tork {
         salt,
         fingerprint,
         decidedAt,
+        sessionId: params.sessionId,
       });
     } catch (exc) {
       return failedAttestationReport(

@@ -258,10 +258,14 @@ tork.resetStats();
 ### Agent telemetry fields
 
 `govern()` accepts four optional agent/session fields (snake_case, matching the
-cross-SDK wire names). Each is passed through to `result.sessionContext` and
-`result.receipt.sessionContext` when set and omitted when not. They never
-change the governance decision, and they are not part of the metadata-only
-attestation sent to tork.network.
+cross-SDK wire names). Each `Tork` instance generates one random `session_id`
+and reuses it on every governed call that does not supply its own. A supplied
+`session_id` always wins. `agent_id`, `agent_role` and `session_turn` are
+passed through when set and omitted when not; the SDK never invents them.
+`session_id` is always present on `result.sessionContext` and
+`result.receipt.sessionContext`. These fields never change the governance
+decision. When attestation reporting is on, the request includes `session_id`
+and does not include input text, output text, or PII values.
 
 | Field | Type | Meaning |
 |-------|------|---------|
